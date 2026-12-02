@@ -49,3 +49,18 @@ That is the code confirmed on the M2 and the M3 (pause, resume, the head's switc
 Steps 1 to 3 as planned; published as the release `beta6`, apart from the main release. Left: step 4's
 confirmation on a car, then making it the main release (keep Beta 5 as the release `beta5` first), then step 5,
 the app.
+
+## Upstream check, 2026-12-02 (upstream at `3aa3667`: app 0.7.0, service 0.5.9) - nothing merged
+
+19 commits since the merge base `199dbf8`. Read for what BeeMTube2 on iDrive 8 needs; **no code was taken** and no
+release was rebuilt, because Beta 7 (service 8.0.0) is itself not confirmed on a car yet.
+
+| Upstream change | For BeeMTube2 on iDrive 8 |
+|---|---|
+| Reconnect when the car answers `E_ALREADY_EXISTS` (silence after a pause, `5281ec8`) | Not needed: it is in upstream's audio-manager route. iDrive 8 plays through our own `Audio` / `sound.js`, which must not change |
+| No head replayed past its end on resume (`d4454aa`) | Not needed on the normal path: iDrive 8 resumes in place with our player (`audio.holds()`). It would only change the fallback after that, which is part of the sound path: left alone |
+| First `time` event of a play is never throttled (`5281ec8`) | Harmless and tiny (a progress bar up to 240 ms late). Worth taking with the next service version, not worth a new service package by itself |
+| Health row shows the yt-dlp in use (`d4454aa`) | The app has no health page: nothing to show |
+| Side pane: comments, YouTube's Ask, a Gemini summary (`87a3124` to `3bd7a3c`) | A feature, not a fix: +500 lines in `ytd.js`, the Gemini key is pasted on the phone remote (which BeeMTube2 does not ship) and requests go to Google. Only on request |
+| Cluster / head-up display list (`acfca42`), volume pill (`494f19a`), touchpad pointer (`578589b`) | Upstream's iDrive 7 app. The volume pill reads the car's sound properties: not touched here |
+| Korean text: tall glyph atlases in pieces (`a0bc78e`, `0151c37`) | BeeMTube2's app is English only and its `kit/runtime` fonts differ from upstream's: nothing to fix |
