@@ -12,7 +12,9 @@
  *           home     shelves, each titled, turned sideways on their own: Continue watching, the account's
  *                    Home shelves (daemon `feed` shelves; an older daemon: its flat list as a grid), Watch later
  *           subs     the account's Subscriptions shelves (or the flat list as a grid)
- *           wl / results   a grid, four a row: Watch later, a search's results
+ *           wl / results   a grid, four a row: Watch later, a search's results (the creators it found first; the
+ *                    next results are asked as the page nears its end)
+ *           channel  a channel's page (its shelves); uploads: every video of it, newest first, asked the same way
  *           Not signed in, on a feed page: the sign-in card, a QR code for google.com/device and the code to
  *           enter there (the daemon's TV device sign-in: it keeps the account, the app never sees a token).
  *           The page scrolls (a finger, the controller turned on the page); the controller pushed or turned onto
@@ -79,7 +81,7 @@ const SEARCH_MS = 8000;                                  // a search with no ans
 const SUGGEST = ['Music', 'News', 'Cars', 'Podcasts', 'Comedy', 'Trailers'];
 const SLOTS = ['BTN_S1', 'BTN_S2', 'BTN_S3', 'BTN_S4', 'BTN_S5', 'BTN_S6'];
 const TABS = ['home', 'subs', 'wl'];
-const NAMES = { home: 'Home', subs: 'Subscriptions', wl: 'Watch later', results: 'Results', lib: 'Library', tracks: 'Playlist', hist: 'History', liked: 'Liked videos' };
+const NAMES = { home: 'Home', subs: 'Subscriptions', wl: 'Watch later', results: 'Results', lib: 'Library', tracks: 'Playlist', uploads: 'All videos', hist: 'History', liked: 'Liked videos' };
 const FEED_MS = 15000;                                   // a feed with no answer by then is an error on screen
 const SIGNIN_URL = 'https://www.google.com/device';
 
@@ -173,6 +175,7 @@ mgu.run({
             recent = [q].concat(recent.filter((s) => s.toLowerCase() !== q.toLowerCase())).slice(0, SLOTS.length);
             try { fs.writeFileSync(RECENT, JSON.stringify(recent)); } catch (e) { log.warn('recent: ' + e.message); }
             showSlots();
+            vs('results').sy = 0; resetOff('results');
             model.search(q);               // (not sent: the results screen says why)
             show('results');
             ui.open('VIEW');
@@ -424,6 +427,7 @@ mgu.run({
         if (ctx.onBack) ctx.onBack((edge) => {
             if (mode === 'player') { goBack(browse); return true; }
             if (mode === 'channel' && edge) { goBack(chanFrom); return true; }
+            if (mode === 'uploads' && edge) { goBack('channel'); return true; }
             if (mode === 'tracks' && edge) { goBack('lib'); return true; }
             return false;
         });
@@ -536,7 +540,7 @@ mgu.run({
             [[-12, -6], [0, 9], [12, -2]].forEach(([dy, kx]) => { cv.roundRect(x - 18, y + dy - 2, 36, 4, 2, c); cv.circle(x + kx, y + dy, 6, c); cv.circle(x + kx, y + dy, 2.5, bg); });
         }];
         function drawRail(cv) {
-            const sel = mode === 'results' ? 'search' : mode === 'channel' ? 'subs' : mode === 'tracks' || (ID8 && mode === 'wl') ? 'lib' : mode, bottom = H + (cv.own ? cv.extra : 0);
+            const sel = mode === 'results' ? 'search' : mode === 'channel' || mode === 'uploads' ? (chanFrom === 'results' ? 'search' : 'subs') : mode === 'tracks' || (ID8 && mode === 'wl') ? 'lib' : mode, bottom = H + (cv.own ? cv.extra : 0);
             // (iDrive 8: Watch later is a shelf of the Library, whose place on the rail it takes - six items fit it)
             const items = (ID8 ? RAIL.filter((r) => r[0] !== 'wl').concat([LIB]) : RAIL).concat(cv.own && model.active() ? [PLAYING] : [], ID8 ? [MORE] : []);
             const pitch = Math.min(100, (bottom - 156) / (items.length - 1));   // (the page down to the screen's bottom where it reaches)
@@ -554,8 +558,7 @@ mgu.run({
             const cur = r.id === model.id && model.active();
             if (key === focusKey) cv.roundRect(x - 10, y - 10, TW + 20, TILE_H + 16, 18, C.card);
             const tid = r.list ? r.thumb : r.id;         // (a playlist's tile: the picture of one of its videos)
-            const th = tid ? model.thumbs[tid] : null;
-            if (!th && tid) model.wantThumb(tid);
+            const th = tid ? model.useThumb(tid) : null;
             const pid = th && cv.place ? slot(tid, th) : null;
             if (pid) cv.picture(pid, x, y, TW, TH, 12);
             else { cv.roundRect(x, y, TW, TH, 12, C.ph); cv.circle(x + TW / 2, y + TH / 2, 30, '#ffffff10'); tri(cv, x + TW / 2 + 2, y + TH / 2, 24, '#ffffff38'); }
@@ -603,7 +606,7 @@ mgu.run({
             const cx = x + TW / 2, cy = y + TH / 2, name = String(r.title || r.id);
             let h = 0;
             for (const ch of r.id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-            if (r.act) {
+            if (r.act && !r.chan) {
                 cv.roundRect(x, y, TW, TH, 12, C.ph);
                 r.glyph(cv, cx, cy, '#ffffff');
             } else {
@@ -637,7 +640,7 @@ mgu.run({
             }).catch((e) => log.error('speller', e));
         }
         let chanFrom = 'subs';
-        function openChannel(c) { if (mode !== 'channel') chanFrom = mode; model.openChannel(c.id, c.title); show('channel'); vs('channel').sy = 0; resetOff('channel'); }
+        function openChannel(c) { if (mode !== 'channel' && mode !== 'uploads') chanFrom = mode; model.openChannel(c.id, c.title); show('channel'); vs('channel').sy = 0; resetOff('channel'); }
         function chanSections() {
             const ch = model.chans;
             if (!ch || (!ch.items.length && ch.loading)) return [{ title: 'Channels', sub: 'Loading...', items: [], chan: true }];
@@ -657,9 +660,29 @@ mgu.run({
             const hid = hidden.indexOf(c.title) >= 0;
             const tog = { id: '::hide', title: hid ? 'Show this channel' : 'Hide this channel', sub: hid ? 'Hidden from Home, Subscriptions, Search' : 'From Home, Subscriptions and Search',
                 act: () => toggleHidden(c.title), glyph: hid ? SHOW : BLOCK };
+            const all = { id: '::uploads', title: 'All videos', sub: 'Newest first', act: () => openUploads(c), glyph: ALL };
+            const acts = model.can('more') ? [all, tog] : [tog];
             drawPage(cv, (c.shelves && c.shelves.length ? c.shelves : [{ title: 'Videos', items: c.items, grid: true }])
-                .map((s, i) => (i === 0 ? Object.assign({}, s, { title: c.title + (s.title ? ' · ' + s.title : ''), items: [tog].concat(s.items) }) : s)));
+                .map((s, i) => (i === 0 ? Object.assign({}, s, { title: c.title + (s.title ? ' · ' + s.title : ''), items: acts.concat(s.items) }) : s)));
         }
+
+        /* every video of a channel, newest first: the next ones are asked as the page nears its end */
+        function openUploads(c) { model.openUploads(c.id, c.title); show('uploads'); vs('uploads').sy = 0; resetOff('uploads'); }
+        function drawUploads(cv) {
+            const u = model.ups;
+            if (!model.connected) return say(cv, OFF, OFF2);
+            if (!u) return say(cv, 'Pick a channel in Subscriptions');
+            if (!u.items.length) return say(cv, u.loading ? 'Loading the videos of ' + (u.title || 'the channel') + '...' : u.error === 'feed offline' ? 'The video service is not reachable - check the car\'s internet connection' : u.error || 'No videos on this channel');
+            const back = { id: '::chan', title: u.title || 'Channel', sub: 'Back to the channel', act: () => goBack('channel'), glyph: ALL };
+            const items = noShorts(u.items);
+            drawPage(cv, [{ title: (u.title ? u.title + ' · ' : '') + 'All videos', sub: count(items.length, u.paging), items: [back].concat(items), grid: true }]);
+            if (nearEnd()) model.moreUploads();
+            return undefined;
+        }
+        const count = (n, p) => n + (p.more ? '+' : '') + (n === 1 && !p.more ? ' video' : ' videos') + (p.busy ? ' · loading more...' : p.more ? ' · more as you scroll' : '');
+        // the page drawn is within a screen of its end
+        const nearEnd = () => { const st = vs(mode); return laid.mode === mode && st.max - st.sy < laid.viewH; };
+        const noShorts = (items) => (settings.get('shorts') === false ? items.filter((r) => !r.short) : items);
 
         /* The Library: what is kept on the car, the account's playlists, its History and Liked videos. */
         function openTracks(l) { model.openPlaylist(l.list, l.title); show('tracks'); vs('tracks').sy = 0; resetOff('tracks'); }
@@ -891,8 +914,16 @@ mgu.run({
             if (!model.connected) return say(cv, OFF, OFF2);
             if (model.searching) return say(cv, 'Searching "' + model.q + '"...');
             if (model.searchError) return say(cv, 'Search: ' + model.searchError, 'Try again from Search');
-            if (!model.results.length) return say(cv, model.q ? 'Nothing found for "' + model.q + '"' : 'Search (bar button) to find videos', model.q ? 'Try other words' : null);
-            drawPage(cv, [{ title: 'Results for “' + model.q + '”', items: shown(model.results), grid: true }]);
+            if (!model.results.length && !model.found.length) return say(cv, model.q ? 'Nothing found for "' + model.q + '"' : 'Search (bar button) to find videos', model.q ? 'Try other words' : null);
+            // the creators it found come first: their page, and every video of theirs from there
+            const found = model.found.map((c) => ({ id: c.id, title: c.title, sub: ['Channel', c.sub || c.handle].filter(Boolean).join(' · '), chan: true, act: () => openChannel(c) }));
+            const items = noShorts(shown(model.results));
+            if (!found.length && !items.length) {   // (all of them hidden by a setting: the next ones, if there are any)
+                return say(cv, model.moreResults() || model.paging.busy ? 'Searching "' + model.q + '"...' : 'Nothing to show for "' + model.q + '"', model.paging.busy ? null : 'Its results are hidden by your settings');
+            }
+            drawPage(cv, [{ title: 'Results for “' + model.q + '”', sub: count(items.length, model.paging), items: found.concat(items), grid: true }]);
+            if (nearEnd()) model.moreResults();
+            return undefined;
         }
         function drawFeed(cv, which) {
             const f = model.feeds[which], a = model.auth.state;
@@ -1007,8 +1038,7 @@ mgu.run({
             cv.text('Video returns when parked', SW - 60, top + 28, 22, '#717171', { literal: true, align: 'right' });
             // laid out from the bottom: the notice / up-next row, the controls, the bar; the artwork takes what is left
             const cy = SH - 178, by = cy - 128, ay = top + 72, ah = Math.max(120, by - 56 - ay), aw = Math.round(ah * 16 / 9), ax = x0;
-            const th = model.thumbs[model.id];
-            if (!th) model.wantThumb(model.id);
+            const th = model.useThumb(model.id);
             const pid = th && cv.place ? slot(model.id, th) : null;
             if (pid) cv.picture(pid, ax, ay, aw, ah, 24); else { cv.roundRect(ax, ay, aw, ah, 24, C.ph); tri(cv, ax + aw / 2 + 4, ay + ah / 2, 50, '#ffffff38'); }
             // title block
@@ -1356,7 +1386,7 @@ mgu.run({
                 if (mode === 'player' && cv.own && cv.place && cv.place.full) drawFull(cv);
                 else {
                     if (browsing()) drawRail(cv);
-                    if (mode === 'player') drawPlayer(cv); else if (mode === 'channel') drawChannel(cv); else if (mode === 'lib') drawLib(cv); else if (mode === 'tracks') drawTracks(cv); else if (mode === 'results') drawResults(cv); else drawFeed(cv, isFeed(mode) ? mode : 'home');
+                    if (mode === 'player') drawPlayer(cv); else if (mode === 'channel') drawChannel(cv); else if (mode === 'uploads') drawUploads(cv); else if (mode === 'lib') drawLib(cv); else if (mode === 'tracks') drawTracks(cv); else if (mode === 'results') drawResults(cv); else drawFeed(cv, isFeed(mode) ? mode : 'home');
                     // where the kit runs the screen the rail has the pages: the header shows just the name
                     if (cv.own) G.frame(cv, ctx.theme(), [], -1); else G.frame(cv, ctx.theme(), TABS.map((m) => NAMES[m]), TABS.indexOf(mode));
                 }

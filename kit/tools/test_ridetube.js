@@ -75,6 +75,31 @@ async function clientAndModel() {
     assert.ok(!m.wantThumb('lib1'), 'held: not asked again');
     d.got.length = 0;
 
+    // (a service without paging: nothing more is asked; one with it: once at a time, added, none twice)
+    d.send({ ev: 'results', q: 'first', more: true, channels: [{ id: 'UCdemo000000000000000001', title: 'Demo', sub: '1K subscribers' }, { id: 'x' }], items: Array.from({ length: 40 }, (_, i) => ({ id: 'm' + i })) });
+    await until(() => m.results.length === 40, 2000, 'all of them kept, not ten');
+    assert.deepStrictEqual(m.found.map((c) => c.title), ['Demo'], 'the channel found');
+    assert.ok(!m.moreResults(), 'an older service: not asked');
+    d.send({ ev: 'hello', service: '8.1.0', caps: ['more'] });
+    await until(() => m.can('more'), 2000, 'caps');
+    assert.ok(m.moreResults() && !m.moreResults(), 'asked once');
+    await lastIs(d, { cmd: 'search_more', q: 'first' });
+    d.send({ ev: 'results', q: 'first', append: true, more: true, items: [{ id: 'm39' }, { id: 'm40' }] });
+    await until(() => m.results.length === 41, 2000, 'added, none twice');
+    assert.ok(m.moreResults(), 'and the next');
+    d.send({ ev: 'results', q: 'first', append: true, more: true, items: [], error: 'search offline' });
+    await until(() => !m.paging.busy, 2000, 'failed');
+    assert.ok(!m.moreResults() && m.results.length === 41 && !m.searchError, 'a failed one: the list stays, asked again only later');
+    // the pictures held: the ones not drawn for longest go
+    d.send({ ev: 'results', q: 'first', items: Array.from({ length: 125 }, (_, i) => ({ id: 'p' + i })) });
+    await until(() => m.results.length === 125, 2000, 'a long list');
+    const px = Buffer.alloc(57600).toString('base64');
+    for (let i = 0; i < 125; i++) { m.useThumb('p' + i); m.onMsg({ ev: 'thumb', id: 'p' + i, w: 160, h: 90, rgba: px }); }
+    assert.deepStrictEqual([Object.keys(m.thumbs).length, !!m.thumbs.p4, !!m.thumbs.p5, !!m.thumbs.p124], [120, false, true, true]);
+    assert.ok(m.useThumb('p4') === null && m.pending.has('p4'), 'one that went is asked again');
+    await sleep(50);
+    d.got.length = 0;
+
     // proxy offline: the daemon's error ends the search
     assert.ok(m.search('offline test'));
     d.send({ ev: 'error', msg: 'search offline' });

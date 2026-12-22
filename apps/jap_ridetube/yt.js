@@ -3,7 +3,7 @@
  * yt.js - RideTube's link to the car daemon jap-ridetube-d (ytd.js) and its playback state.
  *
  *   Ctl    the control socket /run/jap-ridetube-d/ctl.sock: JSON lines, reconnects every 2 s.
- *          App -> daemon: search{q} thumb{id} play{id,rect:"WxH",fill} pause resume seek{ms} stop quality{quality} fill{on} video{on} status
+ *          App -> daemon: search{q} search_more{q} uploads{id,more} thumb{id} play{id,rect:"WxH",fill} pause resume seek{ms} stop quality{quality} fill{on} video{on} status
  *                         auth_status auth sign_out feed{which:home|subs|wl} channels channel{id}
  *          Daemon -> app: (a played video is deleted from the car once stopped; nothing is kept for offline)
  *                         results{q,items:[{id,title,channel,duration_s,meta?}]} thumb{id,w,h,rgba(base64)}: 160x90 or 320x180
@@ -13,6 +13,8 @@
  *                         absent or [] = none); meta: ["125K views","1 day ago"] as the service words them
  *                         channels{items:[{id,title,handle}]|error}: every subscription, A-Z
  *                         channel{id,items,shelves|error}: a channel's page
+ *                         results also: channels (the ones found), more (it has a next page), append (search_more's: added)
+ *                         uploads{id,items,more,append?|error}: every video of a channel, newest first, as the page scrolls
  *          Thumbs are asked lazily (Model.wantThumb, from the screens' draw path): only for the tiles drawn.
  *          The daemon signs in itself (TV device sign-in) and keeps the tokens; none come here.
  *          The daemon stops playback within 1 s of this socket closing, so the app keeps it open hidden too.
@@ -23,6 +25,9 @@ const net = require('net');
 const SOCKET = '/run/jap-ridetube-d/ctl.sock';
 const MAX_LINE = 1 << 20;            // a 320x180 thumb is 307 kB of base64; anything far past that is not ours
 const FEEDS = ['home', 'subs', 'wl', 'hist', 'liked'];   // (hist, liked: the Library page's, a service with the cap `hist`)
+const RESULTS_MAX = 500;             // a search's results, a channel's uploads (asked as the page scrolls)
+const THUMBS_MAX = 120;              // pictures held (230 kB each): past it the longest not drawn go, and are asked again
+const MORE_WAIT = 5000;              // after a next page that failed: not asked again for this long
 const LIST_MAX = 60;                 // a playlist's page
 const FEED_MAX = 20;                 // a feed's flat list (its pictures: as many as drawn, main.js's pool)
 const SHELVES = 8, SHELF_MAX = 12;   // a feed's shelves, the videos in each
@@ -90,6 +95,10 @@ class Model {
         this.connected = false;
         this.q = null; this.searching = false;
         this.results = [];           // [{id,title,channel,duration_s}]
+        this.found = [];             // the channels the search found: [{id,title,handle,sub}]
+        this.paging = page();        // the results' next page
+        this.ups = null;             // a channel's uploads: {id, title, items, paging, loading, error, t}
+        this.drawn = {}; this.tick = 0;   // id -> when its picture was last drawn (useThumb)
         this.thumbs = {};            // id -> { w, h, buf } (RGBA, 160x90 or 320x180), for ids some list shows
         this.pending = new Set();    // ids whose thumb was asked and has not come yet
         this.searchError = null;     // what the last search got instead of results (proxy offline, no answer)
@@ -129,9 +138,10 @@ class Model {
         this.caps = []; this.related = null;
         if (on) { this.send({ cmd: 'hello', app: this.appVersion || '0' }); this.send({ cmd: 'status' }); this.send({ cmd: 'auth_status' }); this.send({ cmd: 'positions' }); this.videoOn = null; this._video(); } else {
             this.searching = false; this.state = 'idle'; this.pending.clear();
+            this.paging = page(); if (this.ups) this.ups.paging = page();
             this.auth = { state: 'unknown', code: null, url: null, msg: null };
             Object.keys(this.feeds).forEach((w) => { this.feeds[w].loading = false; });
-            [this.lists, this.list].forEach((f) => { if (f) f.loading = false; });
+            [this.lists, this.list, this.ups].forEach((f) => { if (f) f.loading = false; });
         }
         this._changed();
     }
@@ -139,8 +149,23 @@ class Model {
     onMsg(m) {
         if (m.ev === 'results') {
             if (this.q !== null && m.q !== undefined && m.q !== this.q) return;     // an older search's answer
-            this.searching = false; this.searchError = null;
-            this.results = valid(m.items);
+            if (m.append) {
+                if (this.searching || m.q !== this.q) return;                       // (a new search was made meanwhile)
+                this.results = this._append(this.results, this.paging, m);
+            } else {
+                this.searching = false; this.searchError = null;
+                this.results = valid(m.items, RESULTS_MAX);
+                this.found = chans(m.channels);
+                this.paging = page(m.more === true);
+            }
+            this._prune();
+        } else if (m.ev === 'uploads') {
+            const u = this.ups;
+            if (!u || m.id !== u.id) return;                                          // another channel's late answer
+            if (m.append) u.items = this._append(u.items, u.paging, m); else {
+                u.loading = false;
+                if (m.error) u.error = String(m.error); else { u.error = null; u.items = valid(m.items, RESULTS_MAX); u.paging = page(m.more === true); }
+            }
             this._prune();
         } else if (m.ev === 'thumb') {
             if (typeof m.rgba !== 'string' || !this._known(m.id)) return;
@@ -148,6 +173,7 @@ class Model {
             if (SIZES.indexOf(w + 'x' + h) < 0 || buf.length !== w * h * 4) return;     // (stays asked: not asked again)
             this.pending.delete(m.id);
             this.thumbs[m.id] = { w, h, buf };
+            this._trim(m.id);
         } else if (m.ev === 'state') {
             const was = this.state;
             this.state = String(m.state || 'idle');
@@ -170,8 +196,9 @@ class Model {
             // a fresh ytdec starts with video on: tell it again where we are
             if (this.state === 'playing' && was !== 'playing' && was !== 'paused') { this.videoOn = null; this._video(); }
         } else if (m.ev === 'auth') {
+            const wasIn = this.auth.state === 'signed_in';
             this.auth = { state: String(m.state || 'signed_out'), code: m.code ? String(m.code) : null, url: typeof m.url === 'string' ? m.url : null, msg: m.msg ? String(m.msg) : null };
-            if (this.auth.state !== 'signed_in') { this.feeds = {}; this.chans = null; this.chan = null; this.lists = null; this.list = null; this._prune(); }   // signed out: nobody's feed left on screen
+            if (this.auth.state !== 'signed_in') { this.feeds = {}; this.chans = null; if (wasIn) this.chan = null; this.lists = null; this.list = null; this._prune(); }   // signed out: nobody's feed left on screen (a channel opened without an account stays)
         } else if (m.ev === 'channels') {
             if (!this.chans) return;
             this.chans.loading = false;
@@ -270,6 +297,7 @@ class Model {
         const f = FEEDS.map((w) => this.feeds[w]).filter(Boolean);
         if (this.chan) f.push(this.chan);
         if (this.list) f.push(this.list);
+        if (this.ups) f.push(this.ups);
         if (this.related) f.push(this.related);
         // (a playlist's tile shows the picture of one of its videos)
         const covers = this.lists ? this.lists.items.filter((x) => x.thumb).map((x) => ({ id: x.thumb })) : [];
@@ -282,6 +310,7 @@ class Model {
     _prune() {
         const ids = new Set(this._items().map((r) => r.id));
         Object.keys(this.thumbs).forEach((id) => { if (!ids.has(id)) delete this.thumbs[id]; });
+        Object.keys(this.drawn).forEach((id) => { if (!ids.has(id)) delete this.drawn[id]; });
         this.pending.forEach((id) => { if (!ids.has(id)) this.pending.delete(id); });
     }
     /** the chapter playing (its title), or null */
@@ -307,6 +336,51 @@ class Model {
         this.pending.add(id);
         return true;
     }
+    /** the picture of video id for a tile drawn now, or null (then asked) */
+    useThumb(id) {
+        const th = this.thumbs[id];
+        this.drawn[id] = ++this.tick;
+        if (!th) this.wantThumb(id);
+        return th || null;
+    }
+    /** at most THUMBS_MAX pictures: the ones not drawn for longest go (not keep, the one that just came) */
+    _trim(keep) {
+        const ids = Object.keys(this.thumbs);
+        if (ids.length <= THUMBS_MAX) return;
+        ids.filter((id) => id !== keep).sort((a, b) => (this.drawn[a] || 0) - (this.drawn[b] || 0)).slice(0, ids.length - THUMBS_MAX).forEach((id) => { delete this.thumbs[id]; });
+    }
+    /** a next page's answer m added to items (none twice); p: its paging */
+    _append(items, p, m) {
+        p.busy = false; p.more = m.more === true && items.length < RESULTS_MAX;
+        if (m.error) p.waitT = Date.now() + MORE_WAIT;
+        const has = new Set(items.map((r) => r.id));
+        return items.concat(valid(m.items, RESULTS_MAX).filter((r) => !has.has(r.id))).slice(0, RESULTS_MAX);
+    }
+    /** ask a next page (paging p, command o), once at a time; true when asked now */
+    _more(p, o) {
+        const now = Date.now();
+        if (p.busy && now - p.t > 20000) { p.busy = false; p.waitT = now + MORE_WAIT; }   // (never answered)
+        if (!this.can('more') || !p.more || p.busy || now < p.waitT || !this.send(o)) return false;
+        p.busy = true; p.t = now;
+        this._changed();
+        return true;
+    }
+    /** the page is near its end: the search's next results */
+    moreResults() { return !this.searching && this._more(this.paging, { cmd: 'search_more', q: this.q }); }
+    /** the same for a channel's uploads */
+    moreUploads() { return !!this.ups && this._more(this.ups.paging, { cmd: 'uploads', id: this.ups.id, more: true }); }
+    /** show every video of channel id, newest first */
+    openUploads(id, title) {
+        if (!this.can('more')) return false;
+        if (!this.ups || this.ups.id !== id) this.ups = { id, title: String(title || ''), items: [], paging: page() };
+        const u = this.ups;
+        if (u.loading) return false;
+        u.loading = true; u.error = null; u.t = Date.now(); u.paging = page();
+        this._changed();
+        if (this.send({ cmd: 'uploads', id })) return true;
+        u.loading = false; u.error = 'The RideTube service (jap-ridetube-d) is not running';
+        return false;
+    }
     /** a search with no answer after ms: an error, never a screen waiting for ever */
     checkSearch(now, ms) {
         if (!this.searching || now - this.searchT < ms) return false;
@@ -317,7 +391,7 @@ class Model {
     search(q) {
         q = String(q || '').trim();
         if (!q) return false;
-        this.q = q; this.searching = true; this.searchError = null; this.searchT = Date.now();
+        this.q = q; this.paging = page(); this.searching = true; this.searchError = null; this.searchT = Date.now();
         this._changed();
         if (this.send({ cmd: 'search', q })) return true;
         this.searching = false; this.searchError = 'The RideTube service (jap-ridetube-d) is not running';
@@ -370,7 +444,7 @@ class Model {
     /** a feed with no answer after ms: an error, as for searches */
     checkFeeds(now, ms) {
         let any = false;
-        FEEDS.map((w) => this.feeds[w]).concat([this.chans, this.chan, this.lists, this.list])
+        FEEDS.map((w) => this.feeds[w]).concat([this.chans, this.chan, this.lists, this.list, this.ups])
             .forEach((f) => { if (f && f.loading && now - f.t >= ms) { f.loading = false; f.error = 'No answer from the RideTube service'; any = true; } });
         if (any) this._changed();
         return any;
@@ -460,6 +534,12 @@ function fold(t) {
     try { s = s.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); } catch (e) { /* a Node without ICU: accents kept */ }
     return s.toLowerCase().trim();
 }
+/** a list's next page: is there one, was it asked (when), not before waitT */
+function page(more) { return { more: !!more, busy: false, t: 0, waitT: 0 }; }
+function chans(items) {
+    return (Array.isArray(items) ? items : []).filter((c) => c && /^UC[\w-]{22}$/.test(c.id)).slice(0, 5)
+        .map((c) => ({ id: c.id, title: String(c.title || c.id), handle: String(c.handle || ''), sub: String(c.sub || '') }));
+}
 function valid(items, n) { return (Array.isArray(items) ? items : []).filter((r) => r && typeof r.id === 'string').slice(0, n || 10); }
 
 /** 83000 -> "1:23", 3723000 -> "1:02:03" */
@@ -469,4 +549,4 @@ function clock(ms) {
     return h ? h + ':' + p(m) + ':' + p(ss) : m + ':' + p(ss);
 }
 
-module.exports = { Ctl, Model, clock, SOCKET, FEEDS, FEED_MAX, SHELF_MAX };
+module.exports = { Ctl, Model, clock, SOCKET, FEEDS, FEED_MAX, SHELF_MAX, THUMBS_MAX };

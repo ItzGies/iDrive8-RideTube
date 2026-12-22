@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds this repository's MGU Store release in dist/release/ (catalog.json and its assets), for the GitHub release
-# tagged "catalog" of waliworld/iDrive8-RideTube:
+# tagged "catalog" of this repository (ItzGies/iDrive8-RideTube; waliworld's keeps the older versions):
 #   jap_ridetube8    RideTube for iDrive 8, as a source package the head unit builds (kit/tools/build.py --hmi ID8)
 #   jap-ridetube-d   its service (packed here; ytdec and ytdlp.pyz as in JustAnotherPU's release 0.5.7, checked below;
 #                    ytaud - native/ytaud and FAAD2 - as in this repository's kept release stable-1, checked below)
@@ -83,5 +83,5 @@ node "$MGU_STORE/deploy/hu" artifact "$n" --out "$root/dist"
 # RELEASE_TAG: the GitHub release the car downloads the packages from (the channel; tools/channel.py). Default the
 # stable one, "catalog"
 tag=${RELEASE_TAG:-catalog}
-python3 tools/release.py --hmi ID8 --tool "$root/dist/jap-node22@22.23.4.tgz" --base "https://github.com/waliworld/iDrive8-RideTube/releases/download/$tag/"
+python3 tools/release.py --hmi ID8 --tool "$root/dist/jap-node22@22.23.4.tgz" --base "https://github.com/${GITHUB_REPOSITORY:-ItzGies/iDrive8-RideTube}/releases/download/$tag/"
 echo "release_id8.sh: upload every file of dist/release/ to the GitHub release tagged \"$tag\""

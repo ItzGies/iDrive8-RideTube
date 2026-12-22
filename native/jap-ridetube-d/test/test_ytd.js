@@ -200,6 +200,64 @@ async function main() {
         yt.search = () => ({ status: 200, body: JSON.stringify(SEARCH) });
     });
 
+    // a TVHTML5 search for a creator (2026-12-22) and its next page, trimmed: the creator's channel, videos, a Short, the
+    // shelf of nothing but Shorts, the next page's token
+    const PAGES = JSON.parse(fs.readFileSync(path.join(__dirname, 'search_pages_tvhtml5.json'), 'utf8'));
+    const reply = (j) => ({ status: 200, body: JSON.stringify(j) });
+    await t('search_more: the channels found, the next pages one after the other, no video twice, a failed one asked again, the end', async () => {
+        const last = JSON.parse(JSON.stringify(PAGES.next));
+        delete last.continuationContents.sectionListContinuation.contents[0].shelfRenderer.content.horizontalListRenderer.continuations;
+        let fail = false;
+        yt.search = (h, b) => (fail ? Promise.reject(new Error('timeout')) : reply(!b.continuation ? PAGES.first : b.continuation === 'PAGE2' ? PAGES.next : last));
+        c.clear(); yt.calls.length = 0;
+        c.send({ cmd: 'search', q: 'mkbhd' });
+        const e = await c.waitFor((x) => x.ev === 'results');
+        assert.deepStrictEqual(e.channels, [{ id: 'UCBJycsmduvYEL83R_U4JriQ', title: 'Marques Brownlee', handle: '@mkbhd', sub: '21.5M subscribers' }]);
+        assert.deepStrictEqual([e.items.length, e.items.filter((x) => x.short).length, e.more, e.append], [3, 1, true, undefined], 'the first shelf; the one of Shorts alone is left out');
+        fail = true; c.clear();
+        c.send({ cmd: 'search_more', q: 'mkbhd' });
+        const bad = await c.waitFor((x) => x.ev === 'results');
+        assert.deepStrictEqual([bad.append, bad.error, bad.more, bad.items], [true, 'search offline', true, []], 'offline: may be asked again');
+        fail = false; c.clear(); yt.calls.length = 0;
+        c.send({ cmd: 'search_more', q: 'mkbhd' }); c.send({ cmd: 'search_more', q: 'mkbhd' });
+        const m = await c.waitFor((x) => x.ev === 'results');
+        assert.deepStrictEqual([m.append, m.items.length, m.more], [true, 3, false], 'the next page; the one after holds nothing new: the end');
+        assert.ok(!m.items.some((x) => e.items.some((y) => y.id === x.id)), 'none twice');
+        assert.deepStrictEqual(ytCalls('/youtubei/v1/search').map((x) => [x.body.continuation, x.body.query]), [['PAGE2', undefined], ['PAGE3', undefined]], 'asked once, though pressed twice');
+        c.clear();
+        c.send({ cmd: 'search_more', q: 'another' });
+        assert.deepStrictEqual(await c.waitFor((x) => x.ev === 'results'), { ev: 'results', q: 'another', items: [], append: true, more: false });
+        yt.search = () => ({ status: 200, body: JSON.stringify(SEARCH) });
+    });
+
+    await t('uploads: every video of a channel, 30 at a time, not signed in too; a channel\'s page as well', async () => {
+        const CH = 'UCBJycsmduvYEL83R_U4JriQ', vid = (n) => 'U' + String(n).padStart(10, '0');
+        const vt = (n) => ({ tileRenderer: { contentId: vid(n), contentType: 'TILE_CONTENT_TYPE_VIDEO', onSelectCommand: { watchEndpoint: { videoId: vid(n) } }, metadata: { tileMetadataRenderer: { title: { simpleText: 'Video ' + n } } } } });
+        const pageOf = (k) => ({ contents: Array.from({ length: 15 }, (_, i) => vt(k * 15 + i)), continuations: k < 4 ? [{ nextContinuationData: { continuation: 'u' + (k + 1) } }] : undefined });
+        const was = yt.browse;
+        yt.browse = (h, b) => reply(b.browseId === CH ? { contents: { sectionListRenderer: { contents: [{ shelfRenderer: { content: { horizontalListRenderer: { items: [vt(1), vt(2)] } } } }] } } }
+            : b.browseId ? { contents: { playlistVideoListRenderer: pageOf(0) } } : { continuationContents: { playlistVideoListContinuation: pageOf(Number(b.continuation.slice(1))) } });
+        c.clear(); yt.calls.length = 0;
+        c.send({ cmd: 'channel', id: CH });
+        const p = await c.waitFor((x) => x.ev === 'channel');
+        assert.deepStrictEqual([p.error, p.items.length, p.shelves.length], [undefined, 2, 1], 'the page, signed out');
+        const got = [];
+        for (const more of [false, true, true]) {
+            c.clear();
+            c.send(more ? { cmd: 'uploads', id: CH, more: true } : { cmd: 'uploads', id: CH });
+            const u = await c.waitFor((x) => x.ev === 'uploads');
+            got.push([u.items.length, u.more, u.append]);
+        }
+        assert.deepStrictEqual(got, [[30, true, undefined], [30, true, true], [15, false, true]]);
+        const calls2 = ytCalls('/youtubei/v1/browse');
+        assert.deepStrictEqual(calls2.map((x) => x.body.browseId || x.body.continuation), [CH, 'VLUUBJycsmduvYEL83R_U4JriQ', 'u1', 'u2', 'u3', 'u4']);
+        assert.ok(calls2.every((x) => x.headers === null), 'anonymous');
+        c.clear();
+        c.send({ cmd: 'uploads', id: 'nope' });
+        assert.strictEqual((await c.waitFor((x) => x.ev === 'uploads')).error, 'bad channel');
+        yt.browse = was;
+    });
+
     await t('play cached: connect + playFile + ytdec args, no fetcher', async () => {
         c.clear(); calls.length = 0; fs.writeFileSync(ytlog, ''); setMode('ok');
         fs.chmodSync(path.join(cache, 'DemoVideo01'), 0o700);       // cached by 0.3.8 or older
@@ -2512,8 +2570,8 @@ async function main() {
     });
 
     await t('hello: service version and caps; lang / region kept for the connection; a bad one dropped, never refused', async () => {
-        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop'];
-        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop)');
+        const FROZEN = ['health', 'related', 'hist', 'ytdlp', 'remote', 'proxy', 'stream', 'download', 'loop', 'more'];
+        assert.deepStrictEqual(CAPS, ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'more'], 'what of the protocol answers for real (WP1: related, hist; WP4: health; WP9: remote; WP6: ytdlp; 0.5.0: download; 0.5.3: proxy, store or off; 0.5.8: loop; 8.1.0: more)');
         assert.ok(CAPS.every((x) => FROZEN.indexOf(x) >= 0), 'caps only from the frozen names');
         c.clear();
         c.send({ cmd: 'hello', app: '0.4.0', lang: 'ru', region: 'RU' });

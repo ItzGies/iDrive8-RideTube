@@ -526,6 +526,47 @@ async function main() {
     drive(0); await sleep(30); await hu.loopFn();   // (the car keeps saying it stands: a stale speed counts as driving)
     console.log('ok   Library: downloads, playlists, History and Liked; a playlist\'s page; Save and remove; Up next from YouTube; Repeat by the service');
 
+    // ---- a search for a creator (a service 8.1.0: `more`): the creator first, the next results as the page nears
+    // its end, the channel's page and All videos from there, back the same way
+    d.send({ ev: 'hello', service: '8.1.0', caps: ['related', 'hist', 'download', 'loop', 'more'] });
+    if (!target('rail:search')) { d.send({ ev: 'state', state: 'idle' }); await sleep(60); await hu.loopFn(); await tapTarget(target('ov:back')); await sleep(40); await hu.loopFn(); }
+    await tapTarget(target('rail:search'));
+    disp._paintSheet();
+    const nSearch = d.cmds('search').length;
+    await tapTarget(sheetTarget(keyAt('chip:0')));
+    await until(() => d.cmds('search').length > nSearch, 2000, 'searched');
+    const Q = d.cmds('search').slice(-1)[0].q, UC = 'UCdemo000000000000000009';
+    const vids = (from, n, o) => Array.from({ length: n }, (_, i) => Object.assign({ id: 'V' + String(from + i).padStart(10, '0'), title: 'Garage build, part ' + (from + i + 1), channel: 'Demo Garage', duration_s: 600 + i, meta: ['12K views', '3 days ago'] }, o));
+    d.send({ ev: 'results', q: Q, more: true, channels: [{ id: UC, title: 'Demo Garage', handle: '@demo', sub: '1.2M subscribers' }], items: vids(0, 18).concat(vids(18, 2, { short: true })) });
+    await sleep(100); await hu.loopFn();
+    assert.ok(target('r:0:' + UC) && target('r:0:' + vids(0, 1)[0].id), 'the creator, then the videos: ' + keys().join(' '));
+    snap('creator-results');
+    assert.strictEqual(d.cmds('search_more').length, 0, 'at the top: nothing more asked');
+    const down = async (n) => { for (let i = 0; i < n; i++) { disp.onScroll(400); await sleep(20); await hu.loopFn(); } };
+    await down(4);
+    assert.deepStrictEqual(d.cmds('search_more'), [{ cmd: 'search_more', q: Q }], 'near the end: the next ones, asked once');
+    d.send({ ev: 'results', q: Q, append: true, more: false, items: vids(20, 20) });
+    await sleep(100); await down(8);
+    assert.ok(target('r:8:' + vids(39, 1)[0].id), 'the last of 40: ' + keys().join(' '));
+    assert.strictEqual(d.cmds('search_more').length, 1, 'no next page: not asked');
+    for (let i = 0; i < 12; i++) { disp.onScroll(-400); await sleep(10); await hu.loopFn(); }
+    await tapTarget(target('r:0:' + UC));
+    await until(() => d.cmds('channel').slice(-1)[0] && d.cmds('channel').slice(-1)[0].id === UC, 2000, 'its page asked');
+    d.send({ ev: 'channel', id: UC, items: vids(0, 12), shelves: [{ title: 'Videos', items: vids(0, 12) }, { title: 'Popular', items: vids(3, 9) }] });
+    await sleep(100); await hu.loopFn();
+    snap('creator-channel');
+    await tapTarget(target('c:0:::uploads'));
+    await until(() => d.cmds('uploads').length === 1, 2000, 'All videos asked');
+    d.send({ ev: 'uploads', id: UC, more: true, items: vids(0, 30) });
+    await sleep(100); await hu.loopFn();
+    assert.ok(target('u:0:' + vids(0, 1)[0].id) && target('u:0:::chan'), 'every video: ' + keys().join(' '));
+    snap('creator-uploads');
+    await down(6);
+    assert.deepStrictEqual(d.cmds('uploads'), [{ cmd: 'uploads', id: UC }, { cmd: 'uploads', id: UC, more: true }], 'and the next as it scrolls');
+    assert.ok(disp.onBack(true) && (await hu.loopFn(), target('c:0:::uploads')), 'back: the channel');
+    assert.ok(disp.onBack(true) && (await hu.loopFn(), target('r:0:' + UC)), 'back: the results');
+    console.log('ok   a creator: first in the results, which go on as the page scrolls; the channel, All videos, and back');
+
     // the rail's Settings: the card (account), Sign out twice, the settings sheet
     d.send({ ev: 'auth', state: 'signed_in' });
     await sleep(50);
