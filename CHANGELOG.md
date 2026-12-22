@@ -1,5 +1,23 @@
 # Changelog
 
+## App 0.10.0, service 8.1.0: all the results of a search, a creator's every video
+
+Not tried on a car. The service was run against YouTube itself (not signed in): over 120 results for each of three
+searches, and a creator's uploads page after page.
+
+- **A search showed 10 videos**, however many came: the app kept the first ten. It keeps them all now, and asks for
+  the next ones as the page nears its end (up to 500).
+- **The creator is in the results**: the channels a search finds are its first tiles (they were dropped). One opens
+  the channel's page, now without being signed in too.
+- **All videos** on a channel's page: every upload, newest first, going on as you scroll (the page itself shows at
+  most 8 rows of 12).
+- **Shorts**: YouTube adds a row of about 100 to a search; it is left out, so they do not bury the videos. The ones
+  among the results stay; Settings, "Show Shorts in search results and a channel's videos", hides those too.
+- A new search starts at the top of its page. At most 120 pictures are held in memory (the ones not drawn for longest
+  go, and come back when they are scrolled to).
+- With the service 8.0.0 or older the app shows all of the first answer; going on, the creators and All videos need
+  the service 8.1.0 (it says so in `hello`: `more`).
+
 ## Beta 7 - App 0.9.0, service 8.0.0: the Library, playlists, Save, Up next (the main release)
 
 The main release. **Not confirmed on a car**: neither this app nor the service 8.0.0 under it (Beta 6) has been

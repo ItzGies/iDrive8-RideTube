@@ -170,6 +170,7 @@ App → daemon (every `case` of `onLine` in `ytd.js`, no more, no fewer: `test_y
 | `{"cmd":"hello","app":"0.4.0","lang":"ru","region":"RU"}` | → `hello` `{service, caps, clock?}`. `lang` (`^[a-z]{2}$`) and `region` (`^[A-Z]{2}$`) are optional; one that does not match is dropped (logged), never refused. Both hold for this connection only, kept for the `hl` / `gl` of its feed, search and related requests. `caps` lists only what this build really answers, from the frozen names `health`, `related`, `hist`, `ytdlp`, `remote`, `proxy`, `stream`, `download`; this build: `related`, `hist`, `health`, `remote`, `ytdlp`, `download`, `proxy`, and `stream` where the videos go to RAM (below, "Videos in RAM"). A service older than 0.4.0 answers `error` `unknown cmd hello`: the app reads that as no caps |
 | `{"cmd":"status"}` | → `state` (and `time` when known) |
 | `{"cmd":"search","q":".."}` | → `results` (InnerTube), or `error` `empty search` / `search offline` |
+| `{"cmd":"search_more","q":".."}` | 8.1.0 (cap `more`): → `results` with `append: true`: the next videos of the last search, `q` the same. Asked again while one is being read: nothing |
 | `{"cmd":"thumb","id":".."}` | → `thumb` (cache `thumb.rgba` first, else `thumb.js` on the car; nothing if neither works, or if the length is neither 57600 nor 230400) |
 | `{"cmd":"prefetch","id":".."}` | the stream lookup (`ytfetch.py extract`) ahead of a likely play, while the controller rests on a tile; nothing is answered. Skipped when cached, being prepared or looked up in the last 25 min; one at a time (the last one asked waits) |
 | `{"cmd":"play","id":"..","rect":"WxH","fill":bool,"at":ms,"quality":q,"skip":[cat],"noUpscale":bool}` | cached and ready: plays; else fetches with `ytfetch.py` (`preparing` + pct, `retry` between tries), plays once playable. `at`: YouTube's own resume point (the tile's `start_s`; none: looked up in the account's History, 2.5 s at most, when signed in); `quality`: `360`, `480`, `720`, else auto (720 on Wi-Fi or no uplink known, 480 on phone data); `skip`: the SponsorBlock categories skipped (default `sponsor`, `selfpromo`, `interaction`, `intro`). Starts at the furthest of where this car left it (`positions`, unless finished) and YouTube's point (0.5.4). `noUpscale` true (app 0.6.6, service 0.5.6): ytdec gets `--no-upscale` (the picture at most at the video's own size, no bars; the app draws it where the bars put it), kept over quality restarts |
@@ -186,7 +187,8 @@ App → daemon (every `case` of `onLine` in `ytd.js`, no more, no fewer: `test_y
 | `{"cmd":"sign_out"}` | deletes the account → `auth` `signed_out` |
 | `{"cmd":"feed","which":"home\|subs\|wl\|hist\|liked"}` | → `feed` (items, or error `signed out` / `feed offline` / `unknown feed`). `hist` (`FEhistory`, the watch history) and `liked` (`VLLL`) are new in 0.4.0, cap `hist`; an older service answers them `unknown feed` |
 | `{"cmd":"channels"}` | → `channels` (every subscription; kept 10 min), or its error as `feed` |
-| `{"cmd":"channel","id":"UC.."}` | → `channel` (its page), or its error as `feed`, or `bad channel` |
+| `{"cmd":"channel","id":"UC.."}` | → `channel` (its page; 8.1.0: not signed in too), or its error as `feed`, or `bad channel` |
+| `{"cmd":"uploads","id":"UC..","more":true}` | 8.1.0 (cap `more`): → `uploads`: every video of the channel, newest first, 30 at a time (its uploads playlist, not signed in too). Without `more` from the start, with it the next ones |
 | `{"cmd":"playlists"}` | → `playlists` (the account's playlists, or error as `feed`) |
 | `{"cmd":"playlist","id":".."}` | → `playlist` (its videos, or error as `feed`, or `bad playlist`) |
 | `{"cmd":"send_logs","app":"0.4.0"}` | the recent log and the health check's lines, redacted, to the log relay (below, "Log reports") → `logs_sent` or `logs_error`; a second one while one is on its way is ignored |
@@ -219,7 +221,12 @@ Daemon → app:
 - `{"ev":"note","msg"}`: a line for the preparing screen (iDrive 8: what the search for sound is trying).
 - `{"ev":"diag","version","ready","lines":[..]}`: the answer to `diag`.
 - `{"ev":"time","elapsed","total"}` (ms, ≤ 4/s).
-- `{"ev":"results","q","items":[item]}` (`meta: ["12K views"]` when there is a view count).
+- `{"ev":"results","q","items":[item]}` (`meta: ["12K views"]` when there is a view count). 8.1.0: `channels`
+  `[{id,title,handle,sub}]`, the channels it found (at most 5; absent: none); `more: true`, it has a next page. The
+  answer's shelves of nothing but Shorts (~100 of them) are left out, unless the search is one for Shorts. After
+  `search_more`: `append: true`, `more`, the new videos only (none sent twice, at most 500 in all), or `error` with
+  `more: true` (ask again).
+- `{"ev":"uploads","id","items":[item],"more"}` (`append: true` after `more`) or `{"ev":"uploads","id","error"}`.
 - `{"ev":"thumb","id","w","h","rgba":"<base64 w*h*4 bytes>"}` (320x180; 160x90 from caches older than 0.1.6; the size comes
   from the length; a 320x180 line is ~307 kB).
 - `{"ev":"error","msg"}` (with `cmd` for a command not implemented yet). A play that failed carries `"offline":true` when

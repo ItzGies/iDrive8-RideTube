@@ -18,7 +18,7 @@ const readline = require('readline');
 const proxy = require('./proxy.js');
 
 // this service's version (component.json's: test_ytd.js checks they agree), told to the app with the diagnostics
-const VERSION = '8.0.0';   // (the iDrive 8 line: upstream's service has the same id and its own 0.x numbers)
+const VERSION = '8.1.0';   // (the iDrive 8 line: upstream's service has the same id and its own 0.x numbers)
 const ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const isVid = (id) => typeof id === 'string' && ID_RE.test(id);   // (String(['x...']) would pass ID_RE, then break path.join)
 // the audio route on iDrive 7 (measured on the car); state/audio.json overrides them (see Audio.init)
@@ -37,7 +37,7 @@ const THUMB_SIZES = { 57600: [160, 90], 230400: [320, 180] };
 const BUILT = '2026-11-26';
 // what `hello` says this build answers for real. The frozen names: health, related, hist (feed hist|liked), ytdlp,
 // remote, proxy, stream, download (library, download, remove, auto_download). A package adds its name here (through the integrator) once its command works
-const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop'];
+const CAPS = ['related', 'hist', 'health', 'remote', 'ytdlp', 'download', 'proxy', 'loop', 'more'];
 const LANG_RE = /^[a-z]{2}$/, REGION_RE = /^[A-Z]{2}$/;   // hello's lang ("ru") and region ("RU")
 // the log relay (send_logs posts <REPORT_URL>/v1/report): the only place reports go. MGU_YT_REPORT_URL or opts.reportUrl override it
 const REPORT_URL = 'https://ridetube-logs.ridetube-relay.workers.dev';
@@ -466,6 +466,7 @@ const TOKEN_URL = YT + '/o/oauth2/token';
 const FEEDS = { home: 'FEwhat_to_watch', subs: 'FEsubscriptions', wl: 'VLWL', hist: 'FEhistory', liked: 'VLLL' };
 const FEED_MAX = 100;   // a feed's, channel's, playlist's, search's or related list's videos (a full feed line stays far under the app's 1 MiB)
 const PLAYLIST_MAX = 1000; // a playlist's (and Watch later's, Liked's) videos, ~150 B each on the line, read 15 a page
+const MORE_MAX = 500;     // a search's or a channel's uploads' videos, read as the app scrolls (search_more, uploads)
 const PAGES_MAX = 70;      // next pages read for one playlist (70 x 15 > PLAYLIST_MAX); shortcut: a longer playlist stops at PLAYLIST_MAX
 
 // method, url, headers, body (JSON or null) -> {status, body (utf8)}; no redirects (none seen on these URLs).
@@ -594,6 +595,46 @@ function nextPageToken(root) {
         Object.keys(o).forEach((k) => walk(o[k]));
     })(root);
     return tok;
+}
+// ---- a search's pages (TVHTML5, 2026-12): a sectionListRenderer whose first shelf holds the results, 20 a page, with
+// the next page's token on its list; then shelves of other picks ("Over 20 minutes") and one of ~100 Shorts. A next
+// page: a sectionListContinuation with one such shelf (or, as older answers, a horizontalListContinuation).
+function searchSections(root) {
+    const c = (root && root.contents) || {}, k = (root && root.continuationContents) || {};
+    const l = (c.sectionListRenderer || k.sectionListContinuation || {}).contents;
+    return Array.isArray(l) ? l : [];
+}
+// its next page's token, or null
+function searchToken(root) {
+    const s = searchSections(root).map((x) => x && x.shelfRenderer).filter(Boolean)[0];
+    const l = (s && s.content && s.content.horizontalListRenderer) || (root && root.continuationContents && root.continuationContents.horizontalListContinuation);
+    const n = l && Array.isArray(l.continuations) && l.continuations[0] && l.continuations[0].nextContinuationData;
+    return n && typeof n.continuation === 'string' ? n.continuation : null;
+}
+// its videos: all but the shelves of nothing but Shorts after the first (they are ~90 % of an answer)
+function searchItems(root) {
+    const l = searchSections(root);
+    if (!l.length) return videoTiles(root);
+    const shorts = (x) => videoTiles(x).every((v) => v.short);
+    return videoTiles(shorts(l[0]) ? l : l.filter((x) => !shorts(x)));   // (a search for Shorts keeps them all)
+}
+// the channels it found -> [{id, title, handle, sub}] (sub: "21.5M subscribers"), each once
+const FOUND_CHANS = 5;
+function searchChannels(root) {
+    const out = channelTiles(root).map((c) => ({ id: c.id, title: c.title, handle: c.handle, sub: '' }));
+    (function walk(o) {
+        if (!o || typeof o !== 'object') return;
+        const l = o.lockupViewModel;
+        if (l && typeof l === 'object') {
+            if (l.contentType !== 'LOCKUP_CONTENT_TYPE_CHANNEL' || !CHAN_RE.test(String(l.contentId)) || out.some((c) => c.id === l.contentId)) return;
+            const m = (l.metadata && l.metadata.lockupMetadataViewModel) || {}, cm = m.metadata && m.metadata.contentMetadataViewModel;
+            const texts = [].concat.apply([], ((cm && cm.metadataRows) || []).map((r) => ((r && r.metadataParts) || []).map((x) => (x && x.text && x.text.content) || ''))).filter(Boolean);
+            out.push({ id: l.contentId, title: (m.title && m.title.content) || l.contentId, handle: texts.filter((x) => x.charAt(0) === '@')[0] || '', sub: texts.filter((x) => x.charAt(0) !== '@')[0] || '' });
+            return;
+        }
+        Object.keys(o).forEach((k) => walk(o[k]));
+    })(root);
+    return out.slice(0, FOUND_CHANS);
 }
 const SHELF_MAX = 8, SHELF_TILES = 12;
 // A TVHTML5 browse answer -> [{title, items}], one per shelfRenderer with video tiles, page order. An untitled
@@ -921,6 +962,66 @@ Account.prototype.morePages = async function (first, token, max, early) {
     }
     return pages;
 };
+// A request anyone may make (a search, a channel's page): signed in when we can, else anonymous -> {r, tok} (tok: the
+// token it was answered with, null: anonymous). A next page is asked the way its first was: with that same tok
+Account.prototype.open = async function (ep, body, tok) {
+    const ask = (t) => this.json('POST', YT + '/youtubei/v1/' + ep, body, t ? { Authorization: 'Bearer ' + t } : null);
+    if (tok === undefined) tok = await this.token(false).catch(() => null);
+    let r = await ask(tok);
+    if (r.status === 401 && tok) r = await ask(tok = null);
+    return { r: r, tok: tok };
+};
+// The next videos of a list read as the app scrolls. s: {next, tok, seen, n}: its next page's token, how it is asked,
+// the ids already sent, how many. Reads pages until `want` new videos came (3 pages at most: one can hold only videos
+// already sent); no new one in all of them: the end. Throws when the first of them fails
+Account.prototype.moreOf = async function (s, ep, client, want, items, next) {
+    const out = [];
+    for (let n = 0; s.next && n < 3 && out.length < want; n++) {
+        let r;
+        try { r = (await this.open(ep, { context: { client: client }, continuation: s.next }, s.tok)).r; } catch (e) { if (n) break; throw e; }
+        if (r.status !== 200 || !r.j) { if (n) break; throw new Error(ep + ' ' + r.status); }
+        fresh(s, items(r.j)).forEach((x) => out.push(x));
+        s.next = next(r.j);
+    }
+    if (!out.length || s.n >= MORE_MAX) s.next = null;
+    return out;
+};
+// the items not sent yet (noted in s), MORE_MAX in all
+function fresh(s, items) {
+    return items.filter((x) => { if (s.seen[x.id] || s.n >= MORE_MAX) return false; s.seen[x.id] = true; s.n++; return true; });
+}
+// `uploads` {id, more} -> uploads{id, items, more, append} or uploads{id, error}: every video of a channel, newest first
+// (its uploads playlist: UC... -> UU...), two pages (30) at a time; more: true in the command asks the next ones
+Account.prototype.uploads = async function (id, more) {
+    if (!CHAN_RE.test(String(id))) return this.emit({ ev: 'uploads', id: String(id), error: 'bad channel' });
+    let s = this.ups;
+    if (more && (!s || s.id !== id)) return this.emit({ ev: 'uploads', id: id, error: 'not open' });
+    if (more && s.busy) return undefined;
+    if (!more) s = this.ups = { id: id, next: null, tok: null, seen: {}, n: 0 };
+    s.busy = true;
+    const o = { ev: 'uploads', id: id };
+    if (more) o.append = true;
+    try {
+        o.items = [];
+        if (!more) {
+            const a = await this.open('browse', { context: { client: this.client() }, browseId: 'VLUU' + id.slice(2) });
+            if (a.r.status !== 200 || !a.r.j) throw new Error('browse ' + a.r.status);
+            s.tok = a.tok;
+            o.items = fresh(s, feedItems(a.r.j));
+            s.next = nextPageToken(a.r.j);
+        }
+        if (s.next) {
+            try { o.items = o.items.concat(await this.moreOf(s, 'browse', this.client(), more ? 30 : 15, feedItems, nextPageToken)); } catch (e) { if (more) throw e; }   // (the first page shows without the second)
+        }
+        o.more = !!s.next;
+    } catch (e) {
+        this.log('uploads: ' + e.message);
+        delete o.items;
+        o.error = e.noUid ? e.message : 'feed offline';
+    }
+    s.busy = false;
+    return this.ups === s ? this.emit(o) : undefined;   // (another channel opened meanwhile)
+};
 // `feed` {which: home|subs|wl|hist|liked} -> feed{which, items, shelves} or feed{which, error}; hist is the account's
 // watch history (FEhistory), liked its Liked videos (VLLL). Signed out: error 'signed out', as every feed
 Account.prototype.feed = function (which) {
@@ -961,8 +1062,19 @@ Account.prototype.loadFeed = async function (which) {
 Account.prototype.channels = function () { return this.browseEv({ ev: 'channels' }, 'FEchannels', (j) => ({ items: channelTiles(j) }), 600000); };
 Account.prototype.channel = function (id) {
     if (!CHAN_RE.test(String(id))) { this.emit({ ev: 'channel', id: String(id), error: 'bad channel' }); return Promise.resolve(); }
-    return this.browseEv({ ev: 'channel', id: id }, id, (j) => ({ items: feedItems(j).slice(0, FEED_MAX), shelves: feedShelves(j) }), 0);
+    return this.token(false).then(() => this.browseEv({ ev: 'channel', id: id }, id, channelPage, 0), async () => {
+        // not signed in: a channel's page is public (a search finds channels, signed in or not)
+        try {
+            const r = (await this.open('browse', { context: { client: this.client() }, browseId: id }, null)).r;
+            if (r.status !== 200 || !r.j) throw new Error('browse ' + r.status);
+            this.emit(Object.assign({ ev: 'channel', id: id }, channelPage(r.j)));
+        } catch (e) {
+            this.log('channel: ' + e.message);
+            this.emit({ ev: 'channel', id: id, error: e.noUid ? e.message : 'feed offline' });
+        }
+    });
 };
+const channelPage = (j) => ({ items: feedItems(j).slice(0, FEED_MAX), shelves: feedShelves(j) });
 // `playlists` -> playlists{items:[{id,title,count,meta,thumb}]} or playlists{error}, never kept. The TV Playlists page;
 // when it refuses (seen 2026-11: 404 for an account a while, then 200) or lists none (a page we no longer read:
 // every account has Liked videos at least), the Save to playlist list (no counts). That one failing after the
@@ -3139,6 +3251,7 @@ Daemon.prototype.onLine = function (line) {
     case 'status': this.sendState(); if (this.total) this.emit({ ev: 'time', elapsed: this.elapsed, total: this.total }); return undefined;
     case 'ytdlp': return typeof m.auto === 'boolean' ? this.setYtdlpAuto(m.auto) : this.sendYtdlp();
     case 'search': return this.search(m.q);
+    case 'search_more': return this.searchMore(m.q);
     case 'thumb': return this.thumb(m.id);
     case 'play': return this.play(m.id, m.rect, !!m.fill, m.at, m.quality, m.skip, undefined, m.noUpscale === true);
     case 'pause': return this.pause();
@@ -3155,6 +3268,7 @@ Daemon.prototype.onLine = function (line) {
     case 'feed': return this.account.feed(m.which);
     case 'channels': return this.account.channels();
     case 'channel': return this.account.channel(m.id);
+    case 'uploads': return this.account.uploads(m.id, m.more === true);
     case 'diag': return this.sendDiag();
     case 'nosound': return this.noSound();
     case 'soundreset': if (this.audio.sound || this.opts.id8) { this.audio.snd().reset(); this.log('sound: started over (nothing kept, nothing left out)'); } return this.sendState();
@@ -3618,23 +3732,41 @@ Daemon.prototype.sendLogs = async function (app) {
     }
 };
 // ---- search / thumbs
-// TVHTML5 search: signed in when we can (as feed), anonymous otherwise (it answers lockupViewModels)
+// TVHTML5 search: signed in when we can (as feed), anonymous otherwise (it answers lockupViewModels).
+// `search` {q} -> results{q, items, channels?, more?}: channels, the ones it found; more: true, it has a next page
 Daemon.prototype.search = async function (q) {
     q = typeof q === 'string' ? q.trim() : '';
     if (!q) return this.emit({ ev: 'error', msg: 'empty search' });
-    const ask = (tok) => this.account.json('POST', YT + '/youtubei/v1/search', { context: { client: tvClient(this.hl, this.gl) }, query: q },
-        tok ? { Authorization: 'Bearer ' + tok } : null);
+    const s = this.searched = { q: q, next: null, tok: null, seen: {}, n: 0 };
     let r;
     try {
-        const tok = await this.account.token(false).catch(() => null);
-        r = await ask(tok);
-        if (r.status === 401 && tok) r = await ask(null);
+        const a = await this.account.open('search', { context: { client: tvClient(this.hl, this.gl) }, query: q });
+        r = a.r; s.tok = a.tok;
         if (r.status !== 200 || !r.j) throw new Error('search ' + r.status);
     } catch (e) {
         this.log('search: ' + e.message);
         return this.emit({ ev: 'error', msg: e.noUid ? e.message : 'search offline' });
     }
-    return this.emit({ ev: 'results', q: q, items: feedItems(r.j).slice(0, FEED_MAX) });
+    const o = { ev: 'results', q: q, items: fresh(s, searchItems(r.j).slice(0, FEED_MAX)) }, ch = searchChannels(r.j);
+    s.next = searchToken(r.j);
+    if (ch.length) o.channels = ch;
+    if (s.next) o.more = true;
+    return this.emit(o);
+};
+// `search_more` {q} -> results{q, items, more, append: true}: the next videos of the last search (none sent twice), or
+// with error when they could not be read (more stays: ask again). Asked while the last ask runs: nothing
+Daemon.prototype.searchMore = async function (q) {
+    const s = this.searched, o = { ev: 'results', q: typeof q === 'string' ? q.trim() : '', items: [], append: true };
+    if (!s || s.q !== o.q) return this.emit(Object.assign(o, { more: false }));
+    if (s.busy) return undefined;
+    s.busy = true;
+    try { o.items = await this.account.moreOf(s, 'search', tvClient(this.hl, this.gl), 10, searchItems, searchToken); } catch (e) {
+        this.log('search_more: ' + e.message);
+        o.error = e.noUid ? e.message : 'search offline';
+    }
+    s.busy = false;
+    o.more = !!s.next;
+    return this.searched === s ? this.emit(o) : undefined;   // (another search was made meanwhile)
 };
 Daemon.prototype.thumb = async function (id) {
     if (!isVid(id)) return this.emit({ ev: 'error', msg: 'bad id' });

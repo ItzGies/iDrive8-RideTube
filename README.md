@@ -55,6 +55,8 @@ Diagnostics** when something does not play.
   does not).
 - The **Library**: your **playlists**, **History**, **Liked videos** and Watch later, and the videos **saved on
   the car**.
+- A search goes on as you scroll, and shows the **creators** it found first; **All videos** on a channel's page is
+  every upload, newest first.
 - **Channel pages**, **Continue watching** with the place you stopped, video chapters on the progress bar.
 - Signed in, what you watch goes to your YouTube history, as on a TV. Members-only videos can be shown or hidden.
 
