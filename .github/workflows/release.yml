@@ -1,5 +1,5 @@
 # Publishes this repository's MGU Store catalog (the GitHub release tagged "catalog": what the Store reads for
-# waliworld/iDrive8-RideTube, Releases) from main. Every component whose version did not change since the kept
+# ItzGies/iDrive8-RideTube, Releases) from main. A fork of waliworld/iDrive8-RideTube, whose kept releases it uses. Every component whose version did not change since the kept
 # release "stable-1" (the first version confirmed on a car) is taken from there as it is (tools/channel.py pin),
 # so the service a car runs stays the very package that was confirmed until its version changes.
 # Kept for going back, and never rebuilt by this workflow: the releases "stable-1" (Beta 1), "beta2" (Beta 2),
@@ -85,7 +85,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           title="BeeMTube2 for iDrive 8 - Beta 6 (to try: upstream's playback upgrades; not the main release)"
-          notes="Beta 6, for trying on a car before it becomes the main release: streaming playback, VP9, resume and the rest of upstream RideTube's service up to its 0.5.8, with BeeMTube2's iDrive 8 sound kept as it is. To try it, add this address as a source in the MGU Store: https://github.com/waliworld/iDrive8-RideTube/releases/download/$CHANNEL/catalog.json - then update BeeMTube2 and the RideTube service and restart the head unit. To go back: uninstall both and install them again from the main source."
+          notes="Beta 6, for trying on a car before it becomes the main release: streaming playback, VP9, resume and the rest of upstream RideTube's service up to its 0.5.8, with BeeMTube2's iDrive 8 sound kept as it is. To try it, add this address as a source in the MGU Store: https://github.com/$GITHUB_REPOSITORY/releases/download/$CHANNEL/catalog.json - then update BeeMTube2 and the RideTube service and restart the head unit. To go back: uninstall both and install them again from the main source."
           if gh release view "$CHANNEL" >/dev/null 2>&1; then
             gh release edit "$CHANNEL" --title "$title" --notes "$notes" --latest=false
           else
@@ -99,8 +99,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          title="BeeMTube2 for iDrive 8 - Beta 7 (MGU Store catalog, the main release)"
-          notes="The MGU Store reads catalog.json here. In the Store: Settings, Add source, \`waliworld/iDrive8-RideTube\`, Releases. Then install BeeMTube2 and restart the head unit. Rebuilt by the Release workflow on every change to main. Older versions of the packages stay attached below. To go back: Beta 5 (confirmed on two cars) is the release \`beta5\`, Beta 6 the release \`beta6\`, Beta 4 the release \`beta4\`, Beta 3 the release \`beta3\`, Beta 2 the release \`beta2\`, Beta 1 (stable) the release \`stable-1\` - add the address of its catalog.json as a source, uninstall the app and the RideTube service, install them again from there. Based on RideTube by JustAnotherPU."
+          title="BeeMTube2 for iDrive 8 - with the longer search (MGU Store catalog)"
+          notes="The MGU Store reads catalog.json here. In the Store: Settings, Add source, \`$GITHUB_REPOSITORY\`, Releases. Then install or update BeeMTube2 and the RideTube service, and restart the head unit. All the results of a search, the creators it finds and their every video; not confirmed on a car yet. To go back: remove this source, uninstall both and install them again from \`waliworld/iDrive8-RideTube\`. A fork of waliworld/iDrive8-RideTube, based on RideTube by JustAnotherPU."
           if gh release view catalog >/dev/null 2>&1; then
             gh release edit catalog --title "$title" --notes "$notes" --latest
           else

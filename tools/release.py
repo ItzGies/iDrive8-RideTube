@@ -15,7 +15,7 @@ Build first:  python3 kit/tools/build.py jap_ridetube                      (dist
 Then:         python3 tools/release.py [--base URL] [--repo owner/name] [--hmi ID7|ID8|both] [--tool <kit.tgz> ...]
 --base: where the car downloads the assets from; default the public release download of the `catalog`
 release. For a private repository, list the assets' API URLs instead (docs/PUBLISHING.md of the Store).
---repo: the GitHub repository whose `catalog` release holds the assets (default this one, waliworld/iDrive8-RideTube).
+--repo: the GitHub repository whose `catalog` release holds the assets (default this one: GITHUB_REPOSITORY, else ItzGies/iDrive8-RideTube).
 --hmi: the head units this release is for (default ID8: this repository is RideTube for iDrive 8); its tools are
 listed for those head units only.
 --tool: another tool kit to list beside the service (jap-node22, so that the release is whole on its own).
@@ -24,7 +24,7 @@ tools/release_id8.sh does all of it for this repository's release.
 import argparse, gzip, hashlib, io, json, os, shutil, sys, tarfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-REPO = 'waliworld/iDrive8-RideTube'     # (upstream: JustAnotherPU/ridetube)
+REPO = os.environ.get('GITHUB_REPOSITORY') or 'ItzGies/iDrive8-RideTube'     # (a fork of waliworld/iDrive8-RideTube; upstream: JustAnotherPU/ridetube)
 APP = 'jap_ridetube'
 # one Store entry per head unit, built from the same app (an entry's requirements hold for every car it installs on: the
 # controller gate is iDrive 7's only)

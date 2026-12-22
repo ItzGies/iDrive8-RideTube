@@ -4,6 +4,10 @@
 `ID8`), installed from the [MGU Store](https://github.com/robertnisipeanu/mgu-store). Sound through the car's own
 media player, picture on the curved display, your own Home, Subscriptions and Watch later.
 
+> **This is a fork** of [waliworld/iDrive8-RideTube](https://github.com/waliworld/iDrive8-RideTube) with a longer
+> search: all the results, the creators it finds, and a creator's every video. Not confirmed on a car yet. The
+> versions listed further down are waliworld's.
+
 By Waliworld (#tunedbywali). Based on [RideTube by JustAnotherPU](https://github.com/JustAnotherPU/ridetube); see
 [Credits and licence](#credits-and-licence).
 
@@ -96,7 +100,8 @@ Diagnostics** when something does not play.
 1. Root SSH on the head unit and the [MGU Store](https://github.com/robertnisipeanu/mgu-store) installed (its
    README). Back up the head unit's coding before rooting it.
 2. The car online through the Store's uplink (`mgu-uplink`: phone hotspot, USB LTE stick or Wi-Fi).
-3. In the Store: Settings, **Add source**, type `waliworld/iDrive8-RideTube` and pick **Releases**.
+3. In the Store: Settings, **Add source**, type `ItzGies/iDrive8-RideTube` and pick **Releases** (one source of BeeMTube2 at a
+   time: remove waliworld's if it is there).
 4. Install **BeeMTube2**. The Store installs with it, from this source, its service (`jap-ridetube-d`, listed as
    "RideTube service") and Node.js 22 (`jap-node22`); from its own source the renderer `mgu-render`, `mgu-python`
    and the deploy tool.
